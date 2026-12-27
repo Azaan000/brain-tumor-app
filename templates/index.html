@@ -22,6 +22,8 @@ button:hover:enabled{border-color:var(--cy)}button:disabled{opacity:.4}
 #pan{position:absolute;inset:0}#pan img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 #laser{position:absolute;left:0;right:0;top:0;height:3px;background:var(--cy);box-shadow:0 0 22px 7px var(--cy);opacity:0}
 .tools{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
+.heat-legend{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mute)}
+.heat-bar{width:76px;height:8px;border-radius:99px;background:linear-gradient(90deg,#00f,#0f0,#f00)}
 input[type=range]{width:90px;accent-color:var(--cy)}
 input[type=text]{width:100%;background:none;border:1px solid var(--line);border-radius:9px;padding:8px;margin-bottom:8px}
 #brain{height:240px;cursor:grab}
@@ -33,7 +35,7 @@ input[type=text]{width:100%;background:none;border:1px solid var(--line);border-
 /* premium layer */
 :root{--vi:#8b6cff;--pink:#ff5fa2}
 body{background:radial-gradient(900px 600px at 10% -10%,rgba(139,108,255,.28),transparent 70%),radial-gradient(800px 600px at 100% 20%,rgba(69,224,232,.18),transparent 70%),radial-gradient(700px 500px at 50% 115%,rgba(255,95,162,.16),transparent 70%),var(--bg);background-attachment:fixed;min-height:100vh}
-main{max-width:1500px;grid-template-columns:1fr 1.2fr .75fr}
+main{align-items:start;max-width:1500px;grid-template-columns:1fr 1.2fr .75fr}
 h1{font-size:40px;line-height:1.2;background:linear-gradient(90deg,var(--cy),var(--vi),var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
 h2{font-size:18px}
 .card{border:1px solid transparent;background:linear-gradient(var(--card),var(--card)) padding-box,linear-gradient(140deg,rgba(69,224,232,.7),rgba(139,108,255,.25) 40%,rgba(255,95,162,.55)) border-box;box-shadow:0 24px 60px rgba(0,0,0,.35),0 0 40px rgba(139,108,255,.12)}
@@ -64,7 +66,11 @@ h2{font-size:18px}
       <div id="laser"></div>
     </div>
     <input type="file" id="file" accept="image/png,image/jpeg" hidden>
-    <label id="cmpBox" hidden>Original / heatmap <input type="range" id="cmp" value="50"></label>
+    <div id="cmpBox" class="tools" hidden>
+      <label>Wipe <input type="range" id="cmp" value="50"></label>
+      <label>Heatmap opacity <input type="range" id="heatOp" min="10" max="100" value="100"></label>
+      <span class="heat-legend">Low <span class="heat-bar" aria-hidden="true"></span> High</span>
+    </div>
     <div class="tools">
       <label>Zoom <input type="range" id="zoom" min="1" max="4" step=".1" value="1"></label>
       <label>Brightness <input type="range" id="bri" min="50" max="180" value="100"></label>
@@ -80,7 +86,7 @@ h2{font-size:18px}
   <section class="card in tilt">
     <div id="brain"></div>
     <h2 id="top">Waiting for a scan</h2>
-    <div id="charts" hidden><canvas id="gauge" height="150"></canvas><canvas id="bars" height="170"></canvas></div>
+    <div id="charts" hidden><div style="position:relative;height:150px"><canvas id="gauge"></canvas></div><div style="position:relative;height:180px"><canvas id="bars"></canvas></div></div>
     <p id="text"></p>
   </section>
 
@@ -112,17 +118,25 @@ h2{font-size:18px}
 const $ = id => document.getElementById(id);
 const NAMES = {glioma:"Glioma", meningioma:"Meningioma", notumor:"No tumor", pituitary:"Pituitary tumor"};
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-let file = null, current = null, busy = false, inverted = false, x = 0, y = 0, drag = null, charts = [];
+let file = null, current = null, lastHeatmap = null, lastUrl = null, busy = false, inverted = false, x = 0, y = 0, drag = null, charts = [];
 let log = [];
+
+const isLight = () => document.documentElement.classList.contains("light");
+const swalColors = () => isLight() ? {background:"#ffffff", color:"#111a33"} : {background:"#121c38", color:"#eaf0ff"};
+const applyChartTheme = () => { if (window.Chart) Chart.defaults.color = isLight() ? "#56638a" : "#91a1c9"; };
+try { if (localStorage.getItem("theme") === "light") document.documentElement.classList.add("light"); } catch {}
+applyChartTheme();
+
 try { log = JSON.parse(localStorage.getItem("scans")) || []; } catch {}
 const save = () => { try { localStorage.setItem("scans", JSON.stringify(log)); } catch {} };
-const alertBox = text => window.Swal ? Swal.fire({text, icon:"warning", background:"#121c38", color:"#eaf0ff"}) : ($("status").textContent = text);
+const alertBox = text => window.Swal ? Swal.fire({text, icon:"warning", ...swalColors()}) : ($("status").textContent = text);
 
 // 3D brain: two bumpy wireframe hemispheres
 let brainColor = () => {}, hologram = () => {}, pulse = false;
 try {
   const box = $("brain"), scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(45, 1, .1, 50);
   const gl = new THREE.WebGLRenderer({alpha:true, antialias:true});
+  gl.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
   box.append(gl.domElement); cam.position.z = 4.6;
   const mat = new THREE.MeshBasicMaterial({color:0x45e0e8, wireframe:true, transparent:true, opacity:.45});
   const brain = new THREE.Group();
@@ -144,9 +158,10 @@ try {
   orbit.enableZoom = orbit.enablePan = false; orbit.autoRotate = !calm;
   // MRI hologram: black areas vanish with additive blending
   const slice = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7),
-    new THREE.MeshBasicMaterial({transparent:true, opacity:.85, blending:THREE.AdditiveBlending, depthTest:false, depthWrite:false}));
+    new THREE.MeshBasicMaterial({transparent:true, opacity:.55, blending:THREE.AdditiveBlending, depthTest:false, depthWrite:false}));
   slice.visible = false; scene.add(slice);
   hologram = img => {
+    if (!img.naturalWidth || !img.naturalHeight) return;
     const c = document.createElement("canvas"); c.width = c.height = 512;
     const k = 512 / Math.max(img.naturalWidth, img.naturalHeight), w = img.naturalWidth * k, h = img.naturalHeight * k;
     c.getContext("2d").drawImage(img, (512 - w) / 2, (512 - h) / 2, w, h);
@@ -169,7 +184,7 @@ try {
     }
   };
   brainColor = c => mat.color.set(c);
-  const size = () => { const w = box.clientWidth; gl.setSize(w, 420); cam.aspect = w / 420; cam.updateProjectionMatrix(); };
+  const size = () => { const w = box.clientWidth; if (w <= 0) return; gl.setSize(w, 420); cam.aspect = w / 420; cam.updateProjectionMatrix(); };
   addEventListener("resize", size); size();
   gl.setAnimationLoop(t => { brain.scale.setScalar(pulse && !calm ? 1 + .07 * Math.sin(t / 120) : 1); orbit.update(); animate(t); if (!calm) rings.forEach((r, i) => r.rotation.y = .35 * Math.sin(t / (1400 + i * 700))); gl.render(scene, cam); });
 } catch { $("brain").textContent = "3D view unavailable"; }
@@ -182,17 +197,29 @@ function view() {
   $("pan").style.transform = `translate(${x}px,${y}px) scale(${$("zoom").value})`;
   $("pan").style.filter = `brightness(${$("bri").value}%) contrast(${$("con").value}%) invert(${+inverted})`;
   $("heat").style.clipPath = `inset(0 0 0 ${$("cmp").value}%)`;
+  $("heat").style.opacity = $("heatOp").value / 100;
 }
-function reset() { x = y = 0; $("zoom").value = 1; $("bri").value = $("con").value = 100; inverted = false; view(); }
-function display(src) { $("img").onload = () => hologram($("img")); $("img").src = src; $("pan").hidden = false; $("empty").hidden = true; $("heat").hidden = $("cmpBox").hidden = true; reset(); }
+function reset() { x = y = 0; $("zoom").value = 1; $("bri").value = $("con").value = 100; $("heatOp").value = 100; inverted = false; view(); }
+function display(src) {
+  $("img").onload = () => hologram($("img"));
+  $("img").src = src; $("pan").hidden = false; $("empty").hidden = true; $("heat").hidden = $("cmpBox").hidden = true;
+  lastHeatmap = null; reset();
+}
 function clearResult() {
-  current = null; $("pdf").disabled = true; $("charts").hidden = true; $("text").textContent = $("scores").textContent = "";
+  current = null; lastHeatmap = null; $("pdf").disabled = true; $("charts").hidden = true; $("text").textContent = $("scores").textContent = "";
   $("top").textContent = "Waiting for a scan"; $("ms").textContent = "Inference: not run"; brainColor("#45e0e8");
+}
+function isAllowedImage(f) {
+  if (["image/png", "image/jpeg", "image/jpg"].includes(f.type)) return true;
+  if (!f.type || f.type === "application/octet-stream") return /\.(png|jpe?g)$/i.test(f.name || "");
+  return false;
 }
 function load(f) {
   if (busy || !f) return;
-  if (!["image/png", "image/jpeg"].includes(f.type)) return alertBox("Use a JPG or PNG image.");
-  file = f; display(URL.createObjectURL(f)); clearResult(); $("go").disabled = false; $("status").textContent = f.name;
+  if (!isAllowedImage(f)) return alertBox("Use a JPG or PNG image.");
+  if (lastUrl) { URL.revokeObjectURL(lastUrl); lastUrl = null; }
+  lastUrl = URL.createObjectURL(f);
+  file = f; display(lastUrl); clearResult(); $("go").disabled = false; $("status").textContent = f.name || "Loaded scan";
 }
 
 function show(e) {
@@ -203,13 +230,14 @@ function show(e) {
   $("ms").textContent = e.ms == null ? "Inference: not run (demo)" : `Inference: ${e.ms} ms`;
   $("scores").textContent = s.map(([k, v]) => `${NAMES[k]}: ${(v*100).toFixed(1)}%`).join(" | ");
   const color = e.demo ? "#45e0e8" : key === "notumor" ? "#35d68a" : val > .85 ? "#ff5364" : "#ffb547";
+  const trackColor = isLight() ? "#cfd8ee" : "#2a3a68";
   brainColor(color);
   charts.forEach(c => c.destroy()); charts = [];
   $("charts").hidden = !window.Chart || e.demo;
   if ($("charts").hidden) return;
   const plain = {plugins:{legend:{display:false}}, maintainAspectRatio:false};
   charts = [
-    new Chart($("gauge"), {type:"doughnut", data:{labels:["Confidence","Rest"], datasets:[{data:[val*100, 100-val*100], backgroundColor:[color,"#2a3a68"], borderWidth:0}]},
+    new Chart($("gauge"), {type:"doughnut", data:{labels:["Confidence","Rest"], datasets:[{data:[val*100, 100-val*100], backgroundColor:[color, trackColor], borderWidth:0}]},
       options:{...plain, rotation:-90, circumference:180, cutout:"75%"}}),
     new Chart($("bars"), {type:"bar", data:{labels:s.map(a => NAMES[a[0]]), datasets:[{data:s.map(a => a[1]*100), backgroundColor:color}]},
       options:{...plain, indexAxis:"y", scales:{x:{min:0, max:100}}}})
@@ -217,84 +245,143 @@ function show(e) {
 }
 
 function thumb() {
-  const c = document.createElement("canvas"), i = $("img"), k = 200 / Math.max(i.naturalWidth, i.naturalHeight);
-  c.width = i.naturalWidth * k; c.height = i.naturalHeight * k;
+  const i = $("img");
+  if (!i.naturalWidth || !i.naturalHeight) return "";
+  const c = document.createElement("canvas"), k = 200 / Math.max(i.naturalWidth, i.naturalHeight);
+  c.width = Math.max(1, Math.round(i.naturalWidth * k));
+  c.height = Math.max(1, Math.round(i.naturalHeight * k));
   c.getContext("2d").drawImage(i, 0, 0, c.width, c.height);
   return c.toDataURL("image/jpeg", .75);
 }
 
 $("go").onclick = async () => {
+  if (!file || busy) return;
   const body = new FormData(); body.append("image", file);
   busy = pulse = true; $("go").disabled = true; $("status").textContent = "Analysing…";
   const sweep = window.gsap && gsap.fromTo("#laser", {top:"0%", opacity:1}, {top:"99%", duration:1.1, yoyo:true, repeat:-1});
   try {
     const [res] = await Promise.all([fetch("/predict", {method:"POST", body}), new Promise(r => setTimeout(r, 2200))]);
     const d = await res.json();
-    if (!res.ok) throw new Error(d.error);
+    if (!res.ok) throw new Error(d.error || "Prediction failed.");
     const best = Object.keys(d.scores).reduce((a, b) => d.scores[a] >= d.scores[b] ? a : b);
     const {heatmap, ...rest} = d;
     const entry = {...rest, label:d.demo ? "Demo" : NAMES[best], ref:$("ref").value, time:new Date().toLocaleString(), thumb:thumb()};
     log = [entry, ...log].slice(0, 12); save(); history(); show(entry);
-    if (heatmap) { $("heat").src = heatmap; $("heat").hidden = $("cmpBox").hidden = false; view(); }
+    if (heatmap) { lastHeatmap = heatmap; $("heat").src = heatmap; $("heat").hidden = $("cmpBox").hidden = false; view(); }
     $("status").textContent = "Done";
   } catch (err) { $("status").textContent = ""; alertBox(err.message || "Could not reach the server."); }
   if (sweep) sweep.kill();
-  $("laser").style.opacity = 0; busy = pulse = false; $("go").disabled = false;
+  $("laser").style.opacity = 0; busy = pulse = false; $("go").disabled = !file;
 };
 
 function history() {
   $("list").replaceChildren(...log.map(e => {
     const b = document.createElement("button"), i = new Image(), t = document.createElement("span");
-    b.className = "item"; i.src = e.thumb; i.alt = ""; t.textContent = `${e.ref || "Unnamed"}: ${e.label}, ${e.time}`;
+    b.className = "item"; i.src = e.thumb || ""; i.alt = ""; t.textContent = `${e.ref || "Unnamed"}: ${e.label}, ${e.time}`;
     b.append(i, t);
-    b.onclick = () => { if (busy) return; file = null; $("go").disabled = true; display(e.thumb); $("ref").value = e.ref || ""; show(e); $("drawer").classList.remove("open"); };
+    b.onclick = () => { if (busy) return; file = null; $("go").disabled = true; $("status").textContent = "Viewing saved scan"; display(e.thumb || ""); $("ref").value = e.ref || ""; show(e); $("drawer").classList.remove("open"); };
     return b;
   }));
   if (!log.length) $("list").textContent = "No scans yet.";
 }
 
-$("stage").onpointerdown = e => { drag = {sx:e.clientX, sy:e.clientY, x, y, moved:false}; };
-onpointermove = e => {
+$("stage").onpointerdown = e => {
+  drag = {sx:e.clientX, sy:e.clientY, x, y, moved:false};
+  $("stage").setPointerCapture?.(e.pointerId);
+};
+$("stage").onpointermove = e => {
   if (!drag || $("pan").hidden) return;
   const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
   if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
   if (drag.moved) { x = drag.x + dx; y = drag.y + dy; view(); }
 };
-onpointerup = () => setTimeout(() => drag = null);
+const endDrag = e => {
+  if (e?.pointerId != null) $("stage").releasePointerCapture?.(e.pointerId);
+  setTimeout(() => drag = null);
+};
+$("stage").onpointerup = endDrag;
+$("stage").onpointercancel = endDrag;
+$("stage").ondblclick = () => { if (!$("pan").hidden) reset(); };
+$("stage").onwheel = e => {
+  if ($("pan").hidden) return;
+  e.preventDefault();
+  const z = Math.min(4, Math.max(1, Number($("zoom").value) + (e.deltaY < 0 ? 0.2 : -0.2)));
+  $("zoom").value = z.toFixed(1);
+  view();
+};
 $("stage").onclick = () => { if (!drag?.moved) $("file").click(); };
-$("stage").onkeydown = e => { if (e.key === "Enter") $("file").click(); };
+$("stage").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } };
 $("stage").ondragover = e => e.preventDefault();
 $("stage").ondrop = e => { e.preventDefault(); load(e.dataTransfer.files[0]); };
-onpaste = e => load(e.clipboardData.files[0]);
+onpaste = e => { const f = e.clipboardData?.files?.[0]; if (f) load(f); };
 $("file").onchange = () => { load($("file").files[0]); $("file").value = ""; };
 document.querySelectorAll(".sample").forEach(b => b.onclick = async () => {
-  const blob = await (await fetch(b.dataset.src)).blob();
-  load(new File([blob], b.textContent, {type:blob.type}));
+  try {
+    const res = await fetch(b.dataset.src);
+    if (!res.ok) throw new Error("Failed to load sample image.");
+    const blob = await res.blob();
+    const ext = b.dataset.src.split(".").pop() || "png";
+    load(new File([blob], `${b.textContent}.${ext}`, {type:blob.type}));
+  } catch (err) { alertBox(err.message || "Could not load sample."); }
 });
-["zoom","bri","con","cmp"].forEach(id => $(id).oninput = view);
+["zoom","bri","con","cmp","heatOp"].forEach(id => $(id).oninput = view);
 $("inv").onclick = () => { inverted = !inverted; view(); };
 $("reset").onclick = reset;
-$("theme").onclick = () => document.documentElement.classList.toggle("light");
+$("theme").onclick = () => {
+  document.documentElement.classList.toggle("light");
+  try { localStorage.setItem("theme", isLight() ? "light" : "dark"); } catch {}
+  applyChartTheme();
+  if (current) show(current);
+};
 $("openH").onclick = () => $("drawer").classList.add("open");
 $("closeH").onclick = () => $("drawer").classList.remove("open");
 $("clear").onclick = async () => {
-  const ok = window.Swal ? (await Swal.fire({text:"Delete all saved scans?", showCancelButton:true, background:"#121c38", color:"#eaf0ff"})).isConfirmed : confirm("Delete all saved scans?");
+  const ok = window.Swal ? (await Swal.fire({text:"Delete all saved scans?", showCancelButton:true, ...swalColors()})).isConfirmed : confirm("Delete all saved scans?");
   if (ok) { log = []; save(); history(); }
 };
 $("csv").onclick = () => {
   const cell = v => `"${String(v ?? "").replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
-  const rows = [["time","reference","result"], ...log.map(e => [e.time, e.ref, e.label])];
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(cell).join(",")).join("\n")], {type:"text/csv"}));
-  a.download = "scans.csv"; a.click();
+  const rows = [
+    ["time","reference","result","top_confidence_pct","glioma_pct","meningioma_pct","notumor_pct","pituitary_pct","ms","demo"],
+    ...log.map(e => {
+      const sc = e.scores || {};
+      const top = Math.max(0, ...Object.values(sc));
+      return [
+        e.time, e.ref, e.label, (top * 100).toFixed(1),
+        ((sc.glioma ?? 0) * 100).toFixed(1), ((sc.meningioma ?? 0) * 100).toFixed(1),
+        ((sc.notumor ?? 0) * 100).toFixed(1), ((sc.pituitary ?? 0) * 100).toFixed(1),
+        e.ms ?? "", e.demo ? "true" : "false"
+      ];
+    })
+  ];
+  const url = URL.createObjectURL(new Blob([rows.map(r => r.map(cell).join(",")).join("\n")], {type:"text/csv"}));
+  const a = document.createElement("a"); a.href = url; a.download = "scans.csv"; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 $("pdf").onclick = () => {
+  if (!window.jspdf || !current) return;
   const d = new jspdf.jsPDF(), e = current;
   d.setFontSize(18); d.text("NeuroScan summary (student project)", 15, 20);
-  d.setFontSize(11); d.text([`Reference: ${e.ref || "none"}`, `Time: ${e.time}`, `Result: ${e.demo ? "DEMO, not real" : e.label}`,
-    ...Object.entries(e.scores).map(([k, v]) => `${NAMES[k]}: ${(v*100).toFixed(1)}%`), "Not for medical diagnosis."], 15, 34);
-  const p = d.getImageProperties(e.thumb), w = 80;
-  d.addImage(e.thumb, "JPEG", 15, 90, w, w * p.height / p.width);
+  d.setFontSize(11); d.text([
+    `Reference: ${e.ref || "none"}`,
+    `Time: ${e.time}`,
+    `Result: ${e.demo ? "DEMO, not real" : e.label}`,
+    ...Object.entries(e.scores).map(([k, v]) => `${NAMES[k]}: ${(v*100).toFixed(1)}%`),
+    e.ms != null ? `Inference: ${e.ms} ms` : "Inference: demo",
+    "Not for medical diagnosis."
+  ], 15, 34);
+  if (e.thumb) {
+    const p = d.getImageProperties(e.thumb), maxH = 110;
+    let w = 80, h = w * p.height / p.width;
+    if (h > maxH) { h = maxH; w = h * p.width / p.height; }
+    d.addImage(e.thumb, "JPEG", 15, 95, w, h);
+  }
+  if (lastHeatmap) {
+    const p2 = d.getImageProperties(lastHeatmap), maxH = 110;
+    let w2 = 80, h2 = w2 * p2.height / p2.width;
+    if (h2 > maxH) { h2 = maxH; w2 = h2 * p2.width / p2.height; }
+    d.addImage(lastHeatmap, "PNG", 110, 95, w2, h2);
+  }
   d.save("scan-report.pdf");
 };
 history();
