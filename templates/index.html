@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeuroScan: brain MRI classifier</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#060a17;--card:rgba(20,30,58,.62);--line:#2a3a68;--ink:#eaf0ff;--mute:#91a1c9;--cy:#45e0e8}
+:root.light{--bg:#eef2fa;--card:rgba(255,255,255,.82);--line:#cfd8ee;--ink:#111a33;--mute:#56638a;--cy:#087c8c}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font:14px/1.5 Sora,system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+#bg{position:fixed;inset:0;z-index:-1}
+main{max-width:1240px;margin:auto;padding:20px;display:grid;gap:18px;grid-template-columns:1.25fr 1fr .8fr}
+header{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+h1{margin:0;color:var(--cy)}h2{font-size:15px;margin:0 0 10px}p{color:var(--mute);margin:8px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;backdrop-filter:blur(14px);min-width:0}
+button,input{font:inherit;color:inherit}
+button{background:none;border:1px solid var(--line);border-radius:9px;padding:7px 12px;cursor:pointer}
+button:hover:enabled{border-color:var(--cy)}button:disabled{opacity:.4}
+#go{width:100%;background:var(--cy);color:var(--bg);font-weight:600;padding:12px}
+#stage{position:relative;height:360px;background:#000;border:1px dashed var(--line);border-radius:12px;overflow:hidden;display:grid;place-items:center;color:#91a1c9;touch-action:none}
+#pan{position:absolute;inset:0}#pan img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#laser{position:absolute;left:0;right:0;top:0;height:3px;background:var(--cy);box-shadow:0 0 22px 7px var(--cy);opacity:0}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;align-items:center}
+input[type=range]{width:90px;accent-color:var(--cy)}
+input[type=text]{width:100%;background:none;border:1px solid var(--line);border-radius:9px;padding:8px;margin-bottom:8px}
+#brain{height:240px;cursor:grab}
+#drawer{position:fixed;top:0;right:0;bottom:0;width:min(330px,100%);background:var(--bg);border-left:1px solid var(--line);padding:18px;overflow:auto;transform:translateX(105%);visibility:hidden;transition:.3s;z-index:5}
+#drawer.open{transform:none;visibility:visible}
+.item{display:flex;gap:10px;margin:10px 0;width:100%;text-align:left}.item img{width:56px;height:56px;object-fit:cover}
+@media(max-width:980px){main{grid-template-columns:1fr}}
+
+/* premium layer */
+:root{--vi:#8b6cff;--pink:#ff5fa2}
+body{background:radial-gradient(900px 600px at 10% -10%,rgba(139,108,255,.28),transparent 70%),radial-gradient(800px 600px at 100% 20%,rgba(69,224,232,.18),transparent 70%),radial-gradient(700px 500px at 50% 115%,rgba(255,95,162,.16),transparent 70%),var(--bg);background-attachment:fixed;min-height:100vh}
+main{max-width:1500px;grid-template-columns:1fr 1.2fr .75fr}
+h1{font-size:40px;line-height:1.2;background:linear-gradient(90deg,var(--cy),var(--vi),var(--pink));-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{font-size:18px}
+.card{border:1px solid transparent;background:linear-gradient(var(--card),var(--card)) padding-box,linear-gradient(140deg,rgba(69,224,232,.7),rgba(139,108,255,.25) 40%,rgba(255,95,162,.55)) border-box;box-shadow:0 24px 60px rgba(0,0,0,.35),0 0 40px rgba(139,108,255,.12)}
+.in{animation:rise .7s ease backwards}.in:nth-of-type(2){animation-delay:.1s}aside.in{animation-delay:.2s}
+@keyframes rise{from{opacity:0;translate:0 24px}}
+#go{background:linear-gradient(90deg,var(--cy),var(--vi),var(--pink));border:0;color:#060a17;box-shadow:0 8px 30px rgba(139,108,255,.45)}
+#stage{background:radial-gradient(circle,#101a36,#000 70%);height:400px}
+#empty{text-align:center;padding:20px}#empty b{display:block;font-size:54px;font-weight:400;color:var(--cy)}
+#brain{height:420px;background:radial-gradient(circle,rgba(69,224,232,.16),transparent 65%)}
+#top{text-align:center;font-size:22px}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:6px 14px;margin-right:8px}
+.kinds{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.kinds .card{border-top:3px solid var(--c)}.kinds h2{color:var(--c);margin:0}
+@media(max-width:1100px){main{grid-template-columns:1fr}.kinds{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){.in{animation:none}}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<main>
+  <header><div><h1>NeuroScan</h1><p>Student project. Not for medical diagnosis.</p></div>
+    <div><span class="pill">{{ arch }}</span><button id="theme">Theme</button> <button id="openH">History</button></div></header>
+
+  <section class="card in">
+    <div id="stage" tabindex="0" role="button" aria-label="Choose an MRI image">
+      <span id="empty"><b>⇪</b>Drop, paste or click to add an MRI scan</span>
+      <div id="pan" hidden><img id="img" alt="MRI scan"><img id="heat" alt="Model attention heatmap" hidden></div>
+      <div id="laser"></div>
+    </div>
+    <input type="file" id="file" accept="image/png,image/jpeg" hidden>
+    <label id="cmpBox" hidden>Original / heatmap <input type="range" id="cmp" value="50"></label>
+    <div class="tools">
+      <label>Zoom <input type="range" id="zoom" min="1" max="4" step=".1" value="1"></label>
+      <label>Brightness <input type="range" id="bri" min="50" max="180" value="100"></label>
+      <label>Contrast <input type="range" id="con" min="50" max="200" value="100"></label>
+      <button id="inv">Invert</button><button id="reset">Reset</button>
+    </div>
+    <div class="tools">{% for s in samples %}<button class="sample" data-src="{{ s }}">Sample {{ loop.index }}</button>{% endfor %}</div>
+    <input type="text" id="ref" placeholder="Scan reference (no real patient names)" maxlength="40">
+    <button id="go" disabled>Analyse scan</button>
+    <p id="status" role="status"></p>
+  </section>
+
+  <section class="card in tilt">
+    <div id="brain"></div>
+    <h2 id="top">Waiting for a scan</h2>
+    <div id="charts" hidden><canvas id="gauge" height="150"></canvas><canvas id="bars" height="170"></canvas></div>
+    <p id="text"></p>
+  </section>
+
+  <aside class="card in tilt">
+    <h2>Telemetry</h2>
+    <p>Model: {{ arch }}</p><p id="ms">Inference: not run</p>
+    <p id="scores"></p>
+    <button id="pdf" disabled>Download PDF report</button>
+    <p>This tool can be wrong. A qualified doctor must read any real scan.</p>
+  </aside>
+  <div class="kinds">
+    <div class="card in" style="--c:#ff5fa2"><h2>Glioma</h2><p>Starts in the brain's support (glial) cells.</p></div>
+    <div class="card in" style="--c:#ffb547"><h2>Meningioma</h2><p>Starts in the membranes around the brain. Mostly benign.</p></div>
+    <div class="card in" style="--c:#8b6cff"><h2>Pituitary</h2><p>Starts in the pituitary gland. Mostly benign.</p></div>
+    <div class="card in" style="--c:#35d68a"><h2>No tumor</h2><p>None of the three types found. Does not rule out disease.</p></div>
+  </div>
+</main>
+<div id="drawer"><h2>Scan history</h2><button id="closeH">Close</button> <button id="csv">Export CSV</button> <button id="clear">Clear</button><div id="list"></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tsparticles-slim@2.12.0/tsparticles.slim.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/vanilla-tilt@1.8.1/dist/vanilla-tilt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11.10.5/dist/sweetalert2.all.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = {glioma:"Glioma", meningioma:"Meningioma", notumor:"No tumor", pituitary:"Pituitary tumor"};
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let file = null, current = null, busy = false, inverted = false, x = 0, y = 0, drag = null, charts = [];
+let log = [];
+try { log = JSON.parse(localStorage.getItem("scans")) || []; } catch {}
+const save = () => { try { localStorage.setItem("scans", JSON.stringify(log)); } catch {} };
+const alertBox = text => window.Swal ? Swal.fire({text, icon:"warning", background:"#121c38", color:"#eaf0ff"}) : ($("status").textContent = text);
+
+// 3D brain: two bumpy wireframe hemispheres
+let brainColor = () => {}, hologram = () => {}, pulse = false;
+try {
+  const box = $("brain"), scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(45, 1, .1, 50);
+  const gl = new THREE.WebGLRenderer({alpha:true, antialias:true});
+  box.append(gl.domElement); cam.position.z = 4.6;
+  const mat = new THREE.MeshBasicMaterial({color:0x45e0e8, wireframe:true, transparent:true, opacity:.45});
+  const brain = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const g = new THREE.SphereGeometry(1, 48, 36), p = g.attributes.position, v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i).multiplyScalar(1 + .08 * Math.sin(9*v.x + 4*v.y) * Math.sin(8*v.y + 5*v.z));
+      p.setXYZ(i, v.x * .65, v.y * .95, v.z * 1.25);
+    }
+    const half = new THREE.Mesh(g, mat); half.position.x = side * .62; brain.add(half);
+  }
+  for (const half of [...brain.children]) half.add(new THREE.Points(half.geometry, new THREE.PointsMaterial({color:0x8b6cff, size:.025})));
+  const rings = [0x8b6cff, 0xff5fa2].map((c, i) => {
+    const r = new THREE.Mesh(new THREE.TorusGeometry(1.75 + i * .2, .008, 8, 120), new THREE.MeshBasicMaterial({color:c}));
+    r.rotation.x = 1.3 + i * .22; scene.add(r); return r;
+  });
+  scene.add(brain);
+  const orbit = new THREE.OrbitControls(cam, gl.domElement);
+  orbit.enableZoom = orbit.enablePan = false; orbit.autoRotate = !calm;
+  // MRI hologram: black areas vanish with additive blending
+  const slice = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.7),
+    new THREE.MeshBasicMaterial({transparent:true, opacity:.85, blending:THREE.AdditiveBlending, depthTest:false, depthWrite:false}));
+  slice.visible = false; scene.add(slice);
+  hologram = img => {
+    const c = document.createElement("canvas"); c.width = c.height = 512;
+    const k = 512 / Math.max(img.naturalWidth, img.naturalHeight), w = img.naturalWidth * k, h = img.naturalHeight * k;
+    c.getContext("2d").drawImage(img, (512 - w) / 2, (512 - h) / 2, w, h);
+    slice.material.map?.dispose();
+    slice.material.map = new THREE.CanvasTexture(c); slice.material.needsUpdate = true; slice.visible = true;
+  };
+  // neural firing: decorative sparks travelling between points on the brain
+  const rand = () => new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize().multiply(new THREE.Vector3(1.2, .9, 1.2));
+  const paths = Array.from({length:70}, () => ({a:rand(), b:rand(), o:Math.random()}));
+  const dots = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(210), 3));
+  const sparks = new THREE.Points(dots, new THREE.PointsMaterial({color:0xffffff, size:.09, blending:THREE.AdditiveBlending, transparent:true, depthTest:false}));
+  sparks.visible = false; sparks.frustumCulled = false; scene.add(sparks);
+  const v = new THREE.Vector3();
+  const animate = t => {
+    slice.quaternion.copy(cam.quaternion); slice.position.y = calm ? 0 : .08 * Math.sin(t / 700);
+    sparks.visible = pulse && !calm;
+    if (sparks.visible) {
+      paths.forEach((q, i) => { v.lerpVectors(q.a, q.b, (t / 600 + q.o) % 1); dots.attributes.position.setXYZ(i, v.x, v.y, v.z); });
+      dots.attributes.position.needsUpdate = true;
+    }
+  };
+  brainColor = c => mat.color.set(c);
+  const size = () => { const w = box.clientWidth; gl.setSize(w, 420); cam.aspect = w / 420; cam.updateProjectionMatrix(); };
+  addEventListener("resize", size); size();
+  gl.setAnimationLoop(t => { brain.scale.setScalar(pulse && !calm ? 1 + .07 * Math.sin(t / 120) : 1); orbit.update(); animate(t); if (!calm) rings.forEach((r, i) => r.rotation.y = .35 * Math.sin(t / (1400 + i * 700))); gl.render(scene, cam); });
+} catch { $("brain").textContent = "3D view unavailable"; }
+
+window.tsParticles?.load("bg", {fullScreen:{enable:false}, particles:{number:{value:90}, color:{value:"#45e0e8"},
+  links:{enable:true, color:"#45e0e8", opacity:.3, distance:140}, move:{enable:!calm, speed:.6}, opacity:{value:.4}, size:{value:2}}});
+if (window.VanillaTilt && !calm) VanillaTilt.init([...document.querySelectorAll(".tilt")], {max:4, glare:true, "max-glare":.12});
+
+function view() {
+  $("pan").style.transform = `translate(${x}px,${y}px) scale(${$("zoom").value})`;
+  $("pan").style.filter = `brightness(${$("bri").value}%) contrast(${$("con").value}%) invert(${+inverted})`;
+  $("heat").style.clipPath = `inset(0 0 0 ${$("cmp").value}%)`;
+}
+function reset() { x = y = 0; $("zoom").value = 1; $("bri").value = $("con").value = 100; inverted = false; view(); }
+function display(src) { $("img").onload = () => hologram($("img")); $("img").src = src; $("pan").hidden = false; $("empty").hidden = true; $("heat").hidden = $("cmpBox").hidden = true; reset(); }
+function clearResult() {
+  current = null; $("pdf").disabled = true; $("charts").hidden = true; $("text").textContent = $("scores").textContent = "";
+  $("top").textContent = "Waiting for a scan"; $("ms").textContent = "Inference: not run"; brainColor("#45e0e8");
+}
+function load(f) {
+  if (busy || !f) return;
+  if (!["image/png", "image/jpeg"].includes(f.type)) return alertBox("Use a JPG or PNG image.");
+  file = f; display(URL.createObjectURL(f)); clearResult(); $("go").disabled = false; $("status").textContent = f.name;
+}
+
+function show(e) {
+  current = e; $("pdf").disabled = !window.jspdf;
+  const s = Object.entries(e.scores).sort((a, b) => b[1] - a[1]), [key, val] = s[0];
+  $("top").textContent = e.demo ? "Demo result" : NAMES[key];
+  $("text").textContent = e.demo ? "No model is loaded, so scores are placeholders and there is no heatmap." : val < .7 ? "Low confidence. Treat as uncertain." : "";
+  $("ms").textContent = e.ms == null ? "Inference: not run (demo)" : `Inference: ${e.ms} ms`;
+  $("scores").textContent = s.map(([k, v]) => `${NAMES[k]}: ${(v*100).toFixed(1)}%`).join(" | ");
+  const color = e.demo ? "#45e0e8" : key === "notumor" ? "#35d68a" : val > .85 ? "#ff5364" : "#ffb547";
+  brainColor(color);
+  charts.forEach(c => c.destroy()); charts = [];
+  $("charts").hidden = !window.Chart || e.demo;
+  if ($("charts").hidden) return;
+  const plain = {plugins:{legend:{display:false}}, maintainAspectRatio:false};
+  charts = [
+    new Chart($("gauge"), {type:"doughnut", data:{labels:["Confidence","Rest"], datasets:[{data:[val*100, 100-val*100], backgroundColor:[color,"#2a3a68"], borderWidth:0}]},
+      options:{...plain, rotation:-90, circumference:180, cutout:"75%"}}),
+    new Chart($("bars"), {type:"bar", data:{labels:s.map(a => NAMES[a[0]]), datasets:[{data:s.map(a => a[1]*100), backgroundColor:color}]},
+      options:{...plain, indexAxis:"y", scales:{x:{min:0, max:100}}}})
+  ];
+}
+
+function thumb() {
+  const c = document.createElement("canvas"), i = $("img"), k = 200 / Math.max(i.naturalWidth, i.naturalHeight);
+  c.width = i.naturalWidth * k; c.height = i.naturalHeight * k;
+  c.getContext("2d").drawImage(i, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", .75);
+}
+
+$("go").onclick = async () => {
+  const body = new FormData(); body.append("image", file);
+  busy = pulse = true; $("go").disabled = true; $("status").textContent = "Analysing…";
+  const sweep = window.gsap && gsap.fromTo("#laser", {top:"0%", opacity:1}, {top:"99%", duration:1.1, yoyo:true, repeat:-1});
+  try {
+    const [res] = await Promise.all([fetch("/predict", {method:"POST", body}), new Promise(r => setTimeout(r, 2200))]);
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error);
+    const best = Object.keys(d.scores).reduce((a, b) => d.scores[a] >= d.scores[b] ? a : b);
+    const {heatmap, ...rest} = d;
+    const entry = {...rest, label:d.demo ? "Demo" : NAMES[best], ref:$("ref").value, time:new Date().toLocaleString(), thumb:thumb()};
+    log = [entry, ...log].slice(0, 12); save(); history(); show(entry);
+    if (heatmap) { $("heat").src = heatmap; $("heat").hidden = $("cmpBox").hidden = false; view(); }
+    $("status").textContent = "Done";
+  } catch (err) { $("status").textContent = ""; alertBox(err.message || "Could not reach the server."); }
+  if (sweep) sweep.kill();
+  $("laser").style.opacity = 0; busy = pulse = false; $("go").disabled = false;
+};
+
+function history() {
+  $("list").replaceChildren(...log.map(e => {
+    const b = document.createElement("button"), i = new Image(), t = document.createElement("span");
+    b.className = "item"; i.src = e.thumb; i.alt = ""; t.textContent = `${e.ref || "Unnamed"}: ${e.label}, ${e.time}`;
+    b.append(i, t);
+    b.onclick = () => { if (busy) return; file = null; $("go").disabled = true; display(e.thumb); $("ref").value = e.ref || ""; show(e); $("drawer").classList.remove("open"); };
+    return b;
+  }));
+  if (!log.length) $("list").textContent = "No scans yet.";
+}
+
+$("stage").onpointerdown = e => { drag = {sx:e.clientX, sy:e.clientY, x, y, moved:false}; };
+onpointermove = e => {
+  if (!drag || $("pan").hidden) return;
+  const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+  if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
+  if (drag.moved) { x = drag.x + dx; y = drag.y + dy; view(); }
+};
+onpointerup = () => setTimeout(() => drag = null);
+$("stage").onclick = () => { if (!drag?.moved) $("file").click(); };
+$("stage").onkeydown = e => { if (e.key === "Enter") $("file").click(); };
+$("stage").ondragover = e => e.preventDefault();
+$("stage").ondrop = e => { e.preventDefault(); load(e.dataTransfer.files[0]); };
+onpaste = e => load(e.clipboardData.files[0]);
+$("file").onchange = () => { load($("file").files[0]); $("file").value = ""; };
+document.querySelectorAll(".sample").forEach(b => b.onclick = async () => {
+  const blob = await (await fetch(b.dataset.src)).blob();
+  load(new File([blob], b.textContent, {type:blob.type}));
+});
+["zoom","bri","con","cmp"].forEach(id => $(id).oninput = view);
+$("inv").onclick = () => { inverted = !inverted; view(); };
+$("reset").onclick = reset;
+$("theme").onclick = () => document.documentElement.classList.toggle("light");
+$("openH").onclick = () => $("drawer").classList.add("open");
+$("closeH").onclick = () => $("drawer").classList.remove("open");
+$("clear").onclick = async () => {
+  const ok = window.Swal ? (await Swal.fire({text:"Delete all saved scans?", showCancelButton:true, background:"#121c38", color:"#eaf0ff"})).isConfirmed : confirm("Delete all saved scans?");
+  if (ok) { log = []; save(); history(); }
+};
+$("csv").onclick = () => {
+  const cell = v => `"${String(v ?? "").replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`;
+  const rows = [["time","reference","result"], ...log.map(e => [e.time, e.ref, e.label])];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(cell).join(",")).join("\n")], {type:"text/csv"}));
+  a.download = "scans.csv"; a.click();
+};
+$("pdf").onclick = () => {
+  const d = new jspdf.jsPDF(), e = current;
+  d.setFontSize(18); d.text("NeuroScan summary (student project)", 15, 20);
+  d.setFontSize(11); d.text([`Reference: ${e.ref || "none"}`, `Time: ${e.time}`, `Result: ${e.demo ? "DEMO, not real" : e.label}`,
+    ...Object.entries(e.scores).map(([k, v]) => `${NAMES[k]}: ${(v*100).toFixed(1)}%`), "Not for medical diagnosis."], 15, 34);
+  const p = d.getImageProperties(e.thumb), w = 80;
+  d.addImage(e.thumb, "JPEG", 15, 90, w, w * p.height / p.width);
+  d.save("scan-report.pdf");
+};
+history();
+</script>
+</body>
+</html>
